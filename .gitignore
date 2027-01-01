@@ -5,6 +5,8 @@ __pycache__/
 
 # training data - personal voice recordings, never push
 dataset/
+# recordings kept when transcription failed
+recovered/
 # derived from dataset/, so it carries the same verbatim dictation
 dataset_cleanup/
 

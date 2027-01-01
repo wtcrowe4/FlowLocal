@@ -91,7 +91,7 @@ function onTranscript(text) {
     txt.textContent = `REC ${db}dB ${Math.floor(el/60)}:${String(Math.floor(el%60)).padStart(2,'0')}`;
   } else if (state === 'processing') {
     const el = ((performance.now()-procStart)/1000).toFixed(1);
-    txt.textContent = `WHISPER ${el}S`;
+    txt.textContent = `PROCESSING ${el}S`;
   } else {
     txt.textContent = (performance.now() < lastMetaUntil) ? lastMeta : 'FLOW·READY';
   }

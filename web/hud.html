@@ -144,6 +144,7 @@ body {
     <div>
       <div class="brand">FLOW·LOCAL</div>
       <div class="sub">LOCAL VOICE TRANSCRIPTION UNIT</div>
+      <div class="sub" id="engine"></div>
     </div>
     <div style="display:flex;flex-direction:column;align-items:flex-end">
       <div class="sys"><span class="sysdot" id="sysdot"></span><span id="systext">SYS.LOADING</span></div>
@@ -165,6 +166,7 @@ body {
   <div style="padding:16px 20px">
     <div class="seclabel">▸ CONFIG</div>
     <div class="cfg">
+      <div class="cfgrow"><span class="k">SPEECH.ENGINE</span><select id="cfgEngine"></select></div>
       <div class="cfgrow"><span class="k">WHISPER.MODEL</span><select id="cfgModel"></select></div>
       <div class="cfgrow"><span class="k">HOLD.KEY</span><input type="text" id="cfgHold"></div>
       <div class="cfgrow"><span class="k">TOGGLE.KEY</span><input type="text" id="cfgToggle"></div>
@@ -216,6 +218,9 @@ window.addEventListener('pywebviewready', async () => {
   CFG = init.config; MODELS = init.models;
   $('cfgModel').innerHTML = MODELS.map(m => `<option ${m===CFG.whisper_model?'selected':''}>${m}</option>`).join('');
   if (!MODELS.includes(CFG.whisper_model)) $('cfgModel').innerHTML += `<option selected>${CFG.whisper_model}</option>`;
+  $('cfgEngine').innerHTML = init.engines.map(m => `<option ${m===CFG.stt_engine?'selected':''}>${m}</option>`).join('');
+  if (!init.engines.includes(CFG.stt_engine)) $('cfgEngine').innerHTML += `<option selected>${CFG.stt_engine}</option>`;
+  onEngine(init.engine_status);
   $('cfgHold').value = CFG.hold_hotkey; $('cfgToggle').value = CFG.toggle_hotkey;
   setMode(CFG.recording_mode || 'dictate');
   setTog('cfgWake', CFG.wake_trigger_enabled);
@@ -246,6 +251,13 @@ async function pickSound(kind, name) {
 
 // ---------------- engine events (called from python) ----------------
 function onReady() { ready = true; $('startBtn').disabled = false; onState('idle'); }
+// Stays on screen, unlike the footer: a silent fallback would look like bad accuracy.
+function onEngine(s) {
+  const el = $('engine');
+  el.textContent = 'ENGINE · ' + s.engine.toUpperCase() + (s.problem ? ' (FALLBACK)' : '');
+  el.title = s.problem; el.style.color = s.problem ? '#F0B83A' : '';
+  if (s.problem) onLog(s.problem);
+}
 function onLog(m) { $('footer').textContent = m; }
 function onState(s) {
   state = s;
@@ -317,6 +329,7 @@ function flip(id) {
 }
 async function saveConfig() {
   const r = await api('save_config', {
+    stt_engine: $('cfgEngine').value,
     whisper_model: $('cfgModel').value,
     hold_hotkey: $('cfgHold').value.trim(),
     toggle_hotkey: $('cfgToggle').value.trim(),

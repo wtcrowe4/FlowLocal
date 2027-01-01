@@ -1,0 +1,12 @@
+# Extra packages for "stt_engine": "cohere-2.0" or "cohere-nano" (about 3 GB).
+# Needs an NVIDIA GPU. Install with:  install.bat cohere
+# transformers also installs `kernels`, which can download and run code from the
+# Hugging Face Hub. cohere_stt.py turns that off.
+# torch brings nvidia-cudnn-cu13, which writes the same DLL files as the cu12
+# package Whisper uses. Whisper on GPU was tested after this install. To go back
+# to a Whisper-only install, recreate venv: uninstalling either removes the files.
+-r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cu132
+torch==2.16.0+cu132
+transformers==5.27.1
+accelerate==1.16.0
