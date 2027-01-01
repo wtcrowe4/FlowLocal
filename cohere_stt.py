@@ -6,7 +6,6 @@ that goes wrong here raises, and app.py falls back to Whisper.
 
     python cohere_stt.py cohere-2.0      # download the model ahead of time
 """
-import gc
 import os
 import sys
 
@@ -75,10 +74,10 @@ class CohereEngine:
     def transcribe(self, audio):
         if len(audio) < MIN_AUDIO_SEC * SAMPLE_RATE:
             return ""
-        short = PAD_TO_SEC * SAMPLE_RATE - len(audio)
-        if short > 0:
-            audio = np.pad(audio, (0, short))
-        return " ".join(t for t in map(self._piece, split_audio(audio)) if t)
+        least = PAD_TO_SEC * SAMPLE_RATE
+        # pad after splitting: the last piece of a long recording can be tiny too
+        pieces = (np.pad(p, (0, max(0, least - len(p)))) for p in split_audio(audio))
+        return " ".join(t for t in map(self._piece, pieces) if t)
 
     def _piece(self, audio):
         # "verbatim" matches what Whisper hands the cleanup step today. "clean"
@@ -92,10 +91,8 @@ class CohereEngine:
                 out, skip_special_tokens=True, audio_chunk_index=chunks)[0].strip()
 
     def close(self):
-        """Give the VRAM back so Whisper has room."""
+        """Let go of the model. app.py then returns the VRAM."""
         self._model = self._processor = None
-        gc.collect()
-        self._torch.cuda.empty_cache()
 
 
 def download(name, log=print):

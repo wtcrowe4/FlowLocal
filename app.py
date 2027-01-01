@@ -5,6 +5,7 @@ Hold hotkey (or toggle) -> speak -> release -> text typed into active window.
 """
 
 import ctypes
+import gc
 import json
 import os
 import queue
@@ -182,6 +183,7 @@ DEFAULTS = {
 
 _user_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
 CFG = {**DEFAULTS, **_user_cfg}
+CFG["stt_engine"] = str(CFG["stt_engine"] or "whisper").strip().lower()
 # Surfaced by setup_hotkeys() once log() exists, so config drift is visible
 # instead of silently degrading a feature.
 _CFG_DEFAULTED = sorted(k for k in DEFAULTS if k not in _user_cfg)
@@ -318,8 +320,12 @@ class Recorder:
 
     def stop(self):
         if self._stream:
-            self._stream.stop()
-            self._stream.close()
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception as e:
+                # e.g. the headset dropped out - what it recorded still counts
+                log(f"mic close failed: {e}")
             self._stream = None
         with self._lock:
             if not self._chunks:
@@ -468,6 +474,13 @@ def _fall_back_to_whisper(reason):
             broken.close()
         except Exception as e:
             log(f"{_cohere_name} unload failed: {e}")
+    del broken
+    # Also needed when Cohere failed halfway through loading: torch holds on to
+    # freed VRAM until told otherwise, and Whisper is about to want it.
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
     _engine_problem = f"{_cohere_name} failed: {reason}"
     log(f"{_engine_problem} - using Whisper until restart")
     _emit("engine", engine_status())
@@ -475,10 +488,17 @@ def _fall_back_to_whisper(reason):
 
 def load_model(log=log):
     """Load the configured speech engine. Call once at startup (GUI calls this in a thread)."""
+    # Hold the lock so a recording started from the pill during startup waits
+    # for this engine instead of loading a second one.
+    with _transcribe_lock:
+        _load_engine(log)
+
+
+def _load_engine(log):
     global _cohere, _cohere_name
     if model is not None or _cohere is not None:
         return
-    want = str(CFG.get("stt_engine") or "whisper").strip().lower()
+    want = CFG["stt_engine"]
     if want != "whisper":
         _cohere_name = want
         reason = None

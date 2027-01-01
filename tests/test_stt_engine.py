@@ -82,13 +82,13 @@ def test_whisper_never_touches_cohere(monkeypatch):
     assert app.engine_status() == {"engine": "whisper", "problem": ""}
 
 
-@pytest.mark.parametrize("name", ["cohere-2.0", "cohere-nano", " Cohere-Nano "])
+@pytest.mark.parametrize("name", ["cohere-2.0", "cohere-nano"])
 def test_cohere_is_used_and_whisper_is_not_loaded(monkeypatch, name, clean_engine):
     asked = []
     use(monkeypatch, name, lambda n, lang, log: asked.append(n) or FakeCohere())
     app.load_model(log=lambda m: None)
     app.warmup(log=lambda m: None)
-    want = name.strip().lower()
+    want = name
     assert app.transcribe(SECOND) == "from cohere"
     assert asked == [want] and FakeWhisper.made == []
     assert clean_engine == [{"engine": want, "problem": ""}]
@@ -147,6 +147,47 @@ def test_total_failure_raises_so_the_recording_is_kept(monkeypatch, tmp_path):
     assert len(list((tmp_path / "recovered").glob("*.wav"))) == 1
 
 
+def test_recording_during_startup_waits_for_the_engine(monkeypatch):
+    import threading
+    loading, finish = threading.Event(), threading.Event()
+
+    def slow(*a, **k):
+        loading.set()
+        finish.wait(5)
+        return FakeCohere()
+    use(monkeypatch, "cohere-2.0", slow)
+    boot = threading.Thread(target=app.load_model, kwargs={"log": lambda m: None})
+    boot.start()
+    loading.wait(5)
+    got = []
+    early = threading.Thread(target=lambda: got.append(app.transcribe(SECOND)))
+    early.start()
+    early.join(0.2)
+    assert got == []
+    finish.set()
+    boot.join(5)
+    early.join(5)
+    assert got == ["from cohere"] and FakeWhisper.made == []
+
+
+def test_failed_load_returns_vram(monkeypatch):
+    freed = []
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(
+        is_available=lambda: True, empty_cache=lambda: freed.append(1))))
+    use(monkeypatch, "cohere-2.0", boom)
+    app.load_model(log=lambda m: None)
+    assert freed
+
+
+def test_recording_survives_a_mic_that_fails_to_close():
+    class DeadStream:
+        def stop(self):
+            raise OSError("device unplugged")
+    rec = app.Recorder()
+    rec._stream, rec._chunks = DeadStream(), [SECOND.reshape(-1, 1)]
+    assert rec.stop()[0].size == SECOND.size
+
+
 def test_split_audio_keeps_every_sample_and_cuts_in_silence():
     rate = cohere_stt.SAMPLE_RATE
     audio = np.random.default_rng(0).normal(0, 0.1, 95 * rate).astype(np.float32)
@@ -173,3 +214,14 @@ def test_very_short_audio_is_padded_before_the_model_sees_it():
     engine._piece = lambda audio: seen.append(len(audio)) or "yes"
     assert engine.transcribe(SECOND[:3200]) == "yes"
     assert seen == [cohere_stt.SAMPLE_RATE]
+
+
+def test_tiny_last_piece_is_padded_too():
+    engine = object.__new__(cohere_stt.CohereEngine)
+    seen = []
+    engine._piece = lambda audio: seen.append(len(audio)) or "x"
+    rate = cohere_stt.SAMPLE_RATE
+    audio = np.random.default_rng(0).normal(0, 0.1, int(30.1 * rate)).astype(np.float32)
+    audio[int(29.2 * rate):] = 0
+    engine.transcribe(audio)
+    assert len(seen) == 2 and min(seen) >= rate

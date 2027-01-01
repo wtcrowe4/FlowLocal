@@ -219,6 +219,7 @@ window.addEventListener('pywebviewready', async () => {
   $('cfgModel').innerHTML = MODELS.map(m => `<option ${m===CFG.whisper_model?'selected':''}>${m}</option>`).join('');
   if (!MODELS.includes(CFG.whisper_model)) $('cfgModel').innerHTML += `<option selected>${CFG.whisper_model}</option>`;
   $('cfgEngine').innerHTML = init.engines.map(m => `<option ${m===CFG.stt_engine?'selected':''}>${m}</option>`).join('');
+  if (!init.engines.includes(CFG.stt_engine)) $('cfgEngine').innerHTML += `<option selected>${CFG.stt_engine}</option>`;
   onEngine(init.engine_status);
   $('cfgHold').value = CFG.hold_hotkey; $('cfgToggle').value = CFG.toggle_hotkey;
   setMode(CFG.recording_mode || 'dictate');

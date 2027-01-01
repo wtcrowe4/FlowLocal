@@ -104,7 +104,9 @@ Measured on an RTX 5080. To add the Cohere engines to an install:
 2. `download_model.bat cohere-2.0` (4.3 GB) or `download_model.bat cohere-nano` (0.9 GB).
    Optional: the first launch downloads it otherwise. The models are Apache 2.0, with no
    Hugging Face sign-in or licence form.
-3. Set `stt_engine` and restart.
+3. `download_model.bat` once as well, unless Whisper has already run on this PC: it is the
+   fallback, and should not have to download in the middle of a dictation.
+4. Set `stt_engine` and restart.
 
 - **If Cohere fails** to load or transcribe, FlowLocal switches to Whisper until the next
   restart, redoes that dictation with it, and shows `ENGINE · WHISPER (FALLBACK)` in the HUD.
