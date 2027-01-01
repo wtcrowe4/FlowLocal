@@ -8,6 +8,7 @@
   "wake_rms_threshold": 0.004,
   "wake_debug": false,
   "recording_mode": "dictate",
+  "stt_engine": "whisper",
   "whisper_model": "distil-large-v3",
   "device": "auto",
   "language": "en",

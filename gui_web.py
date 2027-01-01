@@ -202,6 +202,7 @@ class Api:
         except FileNotFoundError:
             vocab = ""
         return {"config": app.CFG, "models": MODELS, "vocab": vocab,
+                "engines": app.STT_ENGINES, "engine_status": app.engine_status(),
                 "ollama_models": app.CFG.get("ollama_model_choices", OLLAMA_CHOICES),
                 "beep_sounds": app.list_beep_sounds()}
 
@@ -262,7 +263,8 @@ class Api:
         app.beep(kind)  # hear it right away, exactly as it will sound in use
 
     def save_config(self, cfg):
-        restart = (cfg["whisper_model"] != app.CFG["whisper_model"]
+        restart = (cfg["stt_engine"] != app.CFG["stt_engine"]
+                   or cfg["whisper_model"] != app.CFG["whisper_model"]
                    or cfg["hold_hotkey"] != app.CFG["hold_hotkey"]
                    or cfg["toggle_hotkey"] != app.CFG["toggle_hotkey"])
         app.CFG.update(cfg)
@@ -336,6 +338,8 @@ def main():
 
     app.on_event("state", lambda s: js(f"onState({json.dumps(s)})"))
     app.on_event("transcript", lambda t: js(f"onTranscript({json.dumps(t)})"))  # both windows
+
+    app.on_event("engine", lambda s: js(f"onEngine({json.dumps(s)})", win_main))
 
     web = Path(__file__).parent / "web"
     api = Api()

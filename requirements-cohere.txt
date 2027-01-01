@@ -1,0 +1,9 @@
+# Extra packages for "stt_engine": "cohere-2.0" or "cohere-nano" (about 3 GB).
+# Needs an NVIDIA GPU. Install with:  install.bat cohere
+# Left out on purpose: transformers' [torch] extra also installs `kernels`,
+# which downloads and runs code from the Hugging Face Hub.
+-r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cu132
+torch==2.16.0+cu132
+transformers==5.27.1
+accelerate==1.16.0

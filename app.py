@@ -82,6 +82,9 @@ DEFAULTS = {
     "voice_submit_check_interval_sec": 1.5,
     "voice_submit_audio_window_sec": 8,
     # transcription
+    # whisper | cohere-2.0 | cohere-nano. The Cohere engines need a GPU and
+    # requirements-cohere.txt, and ignore vocab.txt (see README).
+    "stt_engine": "whisper",
     "whisper_model": "distil-large-v3",
     "device": "auto",
     "language": "en",
@@ -213,7 +216,7 @@ _state_lock = threading.Lock()
 _tray_icon = None
 
 # Event hooks so a GUI can subscribe: on_event("state", fn) / on_event("transcript", fn)
-_listeners = {"state": [], "transcript": []}
+_listeners = {"state": [], "transcript": [], "engine": []}
 
 
 def on_event(kind, fn):
@@ -434,19 +437,77 @@ class WakeListener:
 
 wake_listener = WakeListener()
 
-# ---------------------------------------------------------------- whisper
-model = None
+# ---------------------------------------------------------------- speech engine
+STT_ENGINES = ("whisper", "cohere-2.0", "cohere-nano")
+model = None  # Whisper. With a Cohere engine active it loads only if Cohere fails.
+_cohere = None
+_cohere_name = ""
+_engine_problem = ""
+_log_file = log  # load_model's `log` parameter may point at the HUD instead
 _transcribe_lock = threading.Lock()
 
 
+def active_engine():
+    """Name of the engine doing the transcribing right now."""
+    return _cohere_name if _cohere is not None else "whisper"
+
+
+def engine_status():
+    """What the HUD shows: the engine in use, and why if it is not the chosen one."""
+    loading = model is None and _cohere is None
+    return {"engine": "loading" if loading else active_engine(), "problem": _engine_problem}
+
+
+def _fall_back_to_whisper(reason):
+    """Drop Cohere for the rest of this session. Staying on Whisper, rather than
+    retrying Cohere each time, keeps every later dictation fast."""
+    global _cohere, _engine_problem
+    broken, _cohere = _cohere, None
+    if broken is not None:
+        try:
+            broken.close()
+        except Exception as e:
+            log(f"{_cohere_name} unload failed: {e}")
+    _engine_problem = f"{_cohere_name} failed: {reason}"
+    log(f"{_engine_problem} - using Whisper until restart")
+    _emit("engine", engine_status())
+
+
 def load_model(log=log):
-    """Load Whisper. Call once at startup (GUI calls this in a thread)."""
-    global model
-    if model is not None:
+    """Load the configured speech engine. Call once at startup (GUI calls this in a thread)."""
+    global _cohere, _cohere_name
+    if model is not None or _cohere is not None:
         return
+    want = str(CFG.get("stt_engine") or "whisper").strip().lower()
+    if want != "whisper":
+        _cohere_name = want
+        reason = None
+        try:
+            if want not in STT_ENGINES:
+                raise ValueError(f"unknown stt_engine, use one of {', '.join(STT_ENGINES)}")
+            if CFG["device"] == "cpu":
+                raise RuntimeError("needs a GPU, and device is set to cpu")
+            log(f"Loading {want} (first run downloads it, please wait)...")
+            import cohere_stt
+            _cohere = cohere_stt.CohereEngine(want, CFG["language"], log=log)
+        except Exception as e:
+            # Only the text leaves this block: the exception keeps the half-built
+            # model, and its VRAM, alive for as long as it is referenced.
+            reason = f"{type(e).__name__}: {e}"
+        if reason is None:
+            _log_file(f"Model '{want}' loaded on GPU.")
+            _emit("engine", engine_status())
+            return
+        _fall_back_to_whisper(reason)
+    _load_whisper(log)
+    _emit("engine", engine_status())
+
+
+def _load_whisper(log=log, cpu=False):
+    global model
     log("Loading Whisper model (first run downloads it, please wait)...")
     _device = CFG["device"]
-    if _device in ("auto", "cuda"):
+    if _device in ("auto", "cuda") and not cpu:
         try:
             model = WhisperModel(CFG["whisper_model"], device="cuda", compute_type="float16")
             log(f"Model '{CFG['whisper_model']}' loaded on GPU.")
@@ -459,6 +520,8 @@ def load_model(log=log):
 
 def warmup(log=log):
     """Dummy transcription so the first real dictation isn't slow (CUDA kernel warmup)."""
+    if _cohere is not None:
+        return  # CohereEngine warms itself up while loading
     try:
         t0 = time.time()
         list(model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), beam_size=1)[0])
@@ -487,19 +550,42 @@ def get_vocab():
 
 
 def transcribe(audio: np.ndarray) -> str:
-    vocab = get_vocab()
+    """Speech to text with the active engine. Every caller comes through here:
+    dictation, ask mode, the wake phrase and the voice submit monitor."""
     with _transcribe_lock:
-        segments, _info = model.transcribe(
-            audio,
-            language=CFG["language"] or None,
-            beam_size=CFG.get("beam_size", 2),
-            vad_filter=True,
-            # pad around detected speech so quiet word starts/ends aren't clipped
-            vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 400,
-                            "threshold": 0.35},
-            hotwords=" ".join(vocab) if vocab else None,
-        )
-        return " ".join(s.text.strip() for s in segments).strip()
+        if _cohere is not None:
+            try:
+                return _cohere.transcribe(audio)
+            except Exception as e:
+                reason = f"{type(e).__name__}: {e}"
+            # Outside the except block so the failed call's tensors are freed
+            # before Whisper needs the VRAM.
+            _fall_back_to_whisper(reason)
+        if model is None:
+            _load_whisper()
+        try:
+            return _transcribe_whisper(audio)
+        except Exception as e:
+            if model.model.device != "cuda":
+                raise
+            log(f"Whisper failed on GPU ({type(e).__name__}: {e}); retrying on CPU")
+        _load_whisper(cpu=True)
+        return _transcribe_whisper(audio)
+
+
+def _transcribe_whisper(audio: np.ndarray) -> str:
+    vocab = get_vocab()
+    segments, _info = model.transcribe(
+        audio,
+        language=CFG["language"] or None,
+        beam_size=CFG.get("beam_size", 2),
+        vad_filter=True,
+        # pad around detected speech so quiet word starts/ends aren't clipped
+        vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 400,
+                        "threshold": 0.35},
+        hotwords=" ".join(vocab) if vocab else None,
+    )
+    return " ".join(s.text.strip() for s in segments).strip()
 
 
 def has_wake_trigger(text: str) -> bool:
@@ -862,6 +948,23 @@ def save_training_pair(audio: np.ndarray, raw_text: str):
         return None
 
 
+def save_failed_audio(audio: np.ndarray):
+    """Every engine failed: keep the recording so the words are not lost."""
+    try:
+        import wave
+        folder = Path(__file__).parent / "recovered"
+        folder.mkdir(exist_ok=True)
+        path = folder / f"{time.strftime('%Y%m%d_%H%M%S')}.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SAMPLE_RATE)
+            w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+        log(f"transcription failed, recording kept: {path}")
+    except Exception as e:
+        log(f"could not keep the failed recording: {e}")
+
+
 def save_cleanup_pair(stamp, raw_text: str, cleaned_text: str):
     """Opt-in: record what cleanup actually did, as a real training pair.
 
@@ -882,6 +985,7 @@ def save_cleanup_pair(stamp, raw_text: str, cleaned_text: str):
             "raw": raw_text,
             "cleaned": cleaned_text,
             "model": CFG["ollama_model"],
+            "stt": active_engine(),
             "changed": cleaned_text.strip() != raw_text.strip(),
             "gated_out": not needs_cleaning(raw_text),
         }
@@ -1319,6 +1423,7 @@ def stop_and_process(sound: str = "stop"):
     beep(sound)
 
     def _work():
+        audio, raw_text = None, None
         try:
             # tail capture: user releases the key while still finishing the last
             # word - keep the mic open a beat so it isn't clipped
@@ -1349,7 +1454,7 @@ def stop_and_process(sound: str = "stop"):
                 beep("micdead")
             t0 = time.time()
             raw_text = transcribe(audio)
-            log(f"pipeline: whisper done in {time.time()-t0:.1f}s -> {raw_text!r}")
+            log(f"pipeline: {active_engine()} done in {time.time()-t0:.1f}s -> {raw_text!r}")
             if not raw_text:
                 return
             if _rec_mode == "ask":
@@ -1384,6 +1489,8 @@ def stop_and_process(sound: str = "stop"):
             append_to_vault(text)
         except Exception as e:
             log(f"Pipeline ERROR: {type(e).__name__}: {e}")
+            if raw_text is None and audio is not None and audio.size:
+                save_failed_audio(audio)
             beep("error")
         finally:
             set_state(State.IDLE)

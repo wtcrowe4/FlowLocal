@@ -28,7 +28,7 @@ Commercial dictation tools ship your voice to someone else's cloud and charge mo
 - **Hold-to-talk dictation** — hold Right Ctrl, speak, release; text appears at your cursor in any Windows app. Toggle mode (Ctrl+Shift+Space) for hands-free.
 - **Input mode toggle** — the UI switches normal hold/toggle recording between **Dictate** (cleaned transcript) and **Ask Agent** (RAG answer). The separate ask hotkey remains available as an explicit shortcut.
 - **Voice wake trigger** — say **“Hey Flow”** to start normal recording without replacing the F24 toggle control.
-- **GPU transcription** — faster-whisper `distil-large-v3` with CUDA, CPU fallback. Custom vocabulary boosting for domain terms.
+- **GPU transcription** — faster-whisper `distil-large-v3` with CUDA, CPU fallback. Custom vocabulary boosting for domain terms. Optional [Cohere Transcribe engines](#speech-engines).
 - **LLM cleanup pass** — a fine-tune-prompted Ollama model strips filler words and fixes punctuation before pasting. Auto-skipped when Ollama isn't running.
 - **Ask mode** — dictate a question, get an answer synthesized from *your own notes* via a local RAG service, pasted and read aloud through [tts-daemon](https://github.com/wtcrowe4/tts-daemon) (local Kokoro neural TTS).
 - **Obsidian voice inbox** — every dictation optionally appends to a vault note, timestamped.
@@ -40,7 +40,7 @@ Commercial dictation tools ship your voice to someone else's cloud and charge mo
 
 | Piece | Tech |
 |---|---|
-| STT | faster-whisper (CTranslate2, CUDA) |
+| STT | faster-whisper (CTranslate2, CUDA), or Cohere Transcribe (transformers, CUDA) |
 | Cleanup / Q&A LLM | Ollama (local models) |
 | RAG | personal-rag over Obsidian vault |
 | TTS | tts-daemon (Kokoro-82M / Chatterbox) |
@@ -49,7 +49,7 @@ Commercial dictation tools ship your voice to someone else's cloud and charge mo
 
 ## Install
 
-1. Run `install.bat` (needs Python 3.10+)
+1. Run `install.bat` (needs Python 3.11+)
 2. Copy `config.example.json` → `config.json` and adjust — `config.json` is machine-specific and untracked
 3. Optional cleanup pass: install [Ollama](https://ollama.com), then build a cleanup model (see [Cleanup models](#cleanup-models))
 4. Run `run.bat` (GUI) or `run_headless.bat` (console + tray). First launch downloads the Whisper model (~1.5 GB), one time only. If download fails, run `download_model.bat`.
@@ -79,6 +79,7 @@ Copy `config.example.json` to `config.json` and adjust — `config.json` is mach
 | `wake_trigger_phrase` | `hey flow` | Phrase that begins normal dictation |
 | `submit_trigger_phrase` | `send it flow` | Final dictation phrase that is removed before submitting |
 | `ask_hotkey` | `ctrl+alt+space` | Ask mode (RAG Q&A) |
+| `stt_engine` | `whisper` | `whisper`, `cohere-2.0` or `cohere-nano`; see [Speech engines](#speech-engines) |
 | `whisper_model` | `distil-large-v3` | Smaller/faster: `small.en`, `base.en` |
 | `device` | `auto` | `cuda`, `cpu`, or `auto` (GPU with CPU fallback) |
 | `cleanup_enabled` | `true` | Ollama pass; auto-skipped if Ollama not running |
@@ -86,6 +87,31 @@ Copy `config.example.json` to `config.json` and adjust — `config.json` is mach
 | `tts_enabled` | `true` | Speak ask-mode answers via tts-daemon |
 | `tts_url` | `http://127.0.0.1:8123/speak` | tts-daemon endpoint |
 | `restore_clipboard` | `true` | Puts old clipboard back after paste |
+
+## Speech engines
+
+Set `stt_engine` in `config.json`, or SPEECH.ENGINE in the HUD, then restart FlowLocal.
+
+| `stt_engine` | Typical dictation | VRAM | Uses `vocab.txt` | Runs without a GPU |
+|---|---|---|---|---|
+| `whisper` (default) | 0.1 s | 2 GB | yes | yes, slowly |
+| `cohere-nano` | 0.2 s | 1.7 GB | no | no |
+| `cohere-2.0` | 0.3 s | 5 GB | no | no |
+
+Measured on an RTX 5080. To add the Cohere engines to an install:
+
+1. `install.bat cohere` (about 3 GB of packages; safe to run on an existing install)
+2. `download_model.bat cohere-2.0` (4.3 GB) or `download_model.bat cohere-nano` (0.9 GB).
+   Optional: the first launch downloads it otherwise. The models are Apache 2.0, with no
+   Hugging Face sign-in or licence form.
+3. Set `stt_engine` and restart.
+
+- **If Cohere fails** to load or transcribe, FlowLocal switches to Whisper until the next
+  restart, redoes that dictation with it, and shows `ENGINE · WHISPER (FALLBACK)` in the HUD.
+  The reason is in `flowlocal.log`. If Whisper fails too, the recording is kept in `recovered/`.
+- **Custom vocabulary:** Cohere's models have no supported way to favour particular words, so
+  `vocab.txt` only affects Whisper.
+- **Long recordings** are split at quiet moments into pieces of up to 30 s, which keeps VRAM flat.
 
 ## Cleanup models
 
